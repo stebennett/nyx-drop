@@ -6,5 +6,5 @@ package web
 
 import "embed"
 
-//go:embed notfound.html unauthorized.html
+//go:embed admin.html notfound.html unauthorized.html static
 var Files embed.FS
