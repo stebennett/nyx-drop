@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"html/template"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -60,18 +61,33 @@ func registerAdminRoutes(apex *http.ServeMux, d Deps) error {
 
 	// Register future admin pages/actions on these sub-muxes, not the apex
 	// mux, so new method-specific patterns inherit both auth checks.
+	adminPage, err := web.Files.ReadFile("admin.html")
+	if err != nil {
+		return err
+	}
+	staticFiles, err := fs.Sub(web.Files, "static")
+	if err != nil {
+		return err
+	}
 	pages := http.NewServeMux()
-	pages.HandleFunc("GET /admin", adminPlaceholder)
+	pages.HandleFunc("GET /admin", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(adminPage)
+	})
 	api := http.NewServeMux()
+	if d.Store != nil {
+		api.Handle("GET /sites", a.listSites(d.Store, d.Config))
+	}
 	api.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeAdminError(w, http.StatusNotFound, "not found")
 	})
 	pageHandler := a.guard(true, pages)
 	apex.Handle("/admin", pageHandler)
 	apex.Handle("/admin/", pageHandler)
-	apiHandler := a.guard(false, api)
+	apiHandler := a.guard(false, http.StripPrefix("/api/admin", api))
 	apex.Handle("/api/admin", apiHandler)
 	apex.Handle("/api/admin/", apiHandler)
+	apex.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(staticFiles)))
 	return nil
 }
 
@@ -130,11 +146,6 @@ func (a *adminAuth) callback(w http.ResponseWriter, r *http.Request) {
 func (a *adminAuth) logout(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, a.cookie(sessionCookie, "", 0))
 	http.Redirect(w, r, "/", http.StatusFound)
-}
-
-func adminPlaceholder(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write([]byte(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Nyx Drop Admin</title><h1>Nyx Drop Admin</h1><form method="post" action="/auth/logout"><button>Sign out</button></form></html>`))
 }
 
 func (a *adminAuth) isAdmin(login string) bool {

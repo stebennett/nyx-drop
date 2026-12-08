@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nyx Drop — Admin</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="admin-header">
+    <div class="wordmark"><svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>Nyx <span class="dim">Drop — Admin</span></div>
+    <form method="post" action="/auth/logout"><button type="submit">Log out</button></form>
+  </header>
+  <main class="wide">
+    <div class="toolbar">
+      <label><span class="sr-only">Search sites</span><input id="search" class="search" type="search" placeholder="Search sites…" aria-label="Search sites"></label>
+      <span id="count" class="count"></span>
+    </div>
+    <div class="table-wrap">
+      <table class="sites">
+        <thead><tr>
+          <th><button class="sort" data-sort="name">Site</button></th>
+          <th><button class="sort" data-sort="created">Created</button></th>
+          <th>Updated</th>
+          <th><button class="sort" data-sort="expires">Expires</button></th>
+          <th>Size</th><th>Files</th><th>Source</th>
+        </tr></thead>
+        <tbody id="sites"><tr><td colspan="7" class="empty">Loading sites…</td></tr></tbody>
+      </table>
+    </div>
+    <div class="pager"><button id="prev" type="button">← Prev</button><span id="page"></span><button id="next" type="button">Next →</button></div>
+  </main>
+  <p id="toast" class="toast" hidden role="alert"></p>
+  <script type="module" src="/static/admin.js"></script>
+</body>
+</html>
