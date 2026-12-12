@@ -15,6 +15,7 @@ import (
 	"nyx-drop/internal/auth"
 	"nyx-drop/internal/clock"
 	"nyx-drop/internal/config"
+	"nyx-drop/internal/lock"
 	"nyx-drop/internal/metrics"
 	"nyx-drop/internal/store"
 )
@@ -33,6 +34,7 @@ type Deps struct {
 	Registry        *prometheus.Registry // for the /metrics handler
 	Health          HealthFunc
 	Store           *store.DB            // nil only for routing/readiness fixtures
+	Locks           *lock.Sites          // shared with the reaper; nil creates a private set for fixtures
 	GitHubEndpoints auth.GitHubEndpoints // zero value uses GitHub; tests can inject a stub
 }
 

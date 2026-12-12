@@ -5,15 +5,23 @@
 package metrics
 
 import (
+	"context"
+	"sync"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 )
 
 // Metrics holds the collectors this process exposes on /metrics.
 type Metrics struct {
-	HTTPDuration *prometheus.HistogramVec
-	SitesCreated prometheus.Counter
-	UploadBytes  prometheus.Counter
+	countsMu       sync.Mutex // serialize DB snapshot and both gauge writes
+	HTTPDuration   *prometheus.HistogramVec
+	SitesCreated   prometheus.Counter
+	SitesReaped    prometheus.Counter
+	ReapErrors     prometheus.Counter
+	SitesActive    prometheus.Gauge
+	SitesPermanent prometheus.Gauge
+	UploadBytes    prometheus.Counter
 }
 
 // New registers the Go runtime collector, the process collector, and the
@@ -32,12 +40,39 @@ func New(reg prometheus.Registerer) *Metrics {
 			Name: "sites_created_total",
 			Help: "Total number of sites successfully published.",
 		}),
+		SitesReaped: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "sites_reaped_total", Help: "Total site rows removed after expiry.",
+		}),
+		ReapErrors: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "reap_errors_total", Help: "Total reaper cleanup and sweep errors.",
+		}),
+		SitesActive: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "sites_active", Help: "Current number of site rows.",
+		}),
+		SitesPermanent: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "sites_permanent", Help: "Current number of permanent site rows.",
+		}),
 		UploadBytes: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "upload_bytes_total",
 			Help: "Total uploaded ZIP bytes for successfully published sites.",
 		}),
 	}
-	reg.MustRegister(m.HTTPDuration, m.SitesCreated, m.UploadBytes)
+	reg.MustRegister(m.HTTPDuration, m.SitesCreated, m.SitesReaped, m.ReapErrors, m.SitesActive, m.SitesPermanent, m.UploadBytes)
 
 	return m
+}
+
+// RefreshSiteCounts replaces gauges from SQLite rather than estimating deltas.
+func (m *Metrics) RefreshSiteCounts(ctx context.Context, db interface {
+	Counts(context.Context) (int, int, error)
+}) error {
+	m.countsMu.Lock()
+	defer m.countsMu.Unlock()
+	active, permanent, err := db.Counts(ctx)
+	if err != nil {
+		return err
+	}
+	m.SitesActive.Set(float64(active))
+	m.SitesPermanent.Set(float64(permanent))
+	return nil
 }

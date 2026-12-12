@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -18,7 +19,9 @@ import (
 
 	"nyx-drop/internal/clock"
 	"nyx-drop/internal/config"
+	"nyx-drop/internal/lock"
 	"nyx-drop/internal/metrics"
+	"nyx-drop/internal/reaper"
 	"nyx-drop/internal/server"
 	"nyx-drop/internal/store"
 )
@@ -62,6 +65,11 @@ func run(getenv func(string) string) error {
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
+	releaseVolume, err := reaper.AcquireVolume(cfg.DataDir)
+	if err != nil {
+		return fmt.Errorf("volume ownership: %w", err)
+	}
+	defer releaseVolume()
 	st, err := store.Open(cfg.DataDir)
 	if err != nil {
 		return fmt.Errorf("store: %w", err)
@@ -72,6 +80,12 @@ func run(getenv func(string) string) error {
 	clk := clock.Real{}
 	reg := prometheus.NewRegistry()
 	m := metrics.New(reg)
+	locks := &lock.Sites{}
+	reap := reaper.New(reaper.Deps{Store: st, DataDir: cfg.DataDir, Clock: clk, Locks: locks, Metrics: m, Logger: logger})
+	// Recovery, generic reconciliation, and expiry all precede readiness.
+	if err := reap.Startup(context.Background()); err != nil {
+		return fmt.Errorf("startup reconciliation: %w", err)
+	}
 
 	handler, err := server.New(server.Deps{
 		Config:   cfg,
@@ -81,15 +95,49 @@ func run(getenv func(string) string) error {
 		Registry: reg,
 		Health:   store.Readiness(st, cfg.DataDir),
 		Store:    st,
+		Locks:    locks,
 	})
 	if err != nil {
 		return fmt.Errorf("server: %w", err)
 	}
 
-	httpServer := newHTTPServer(cfg.Addr(), handler)
+	// Shutdown can time out while handlers are still using the PVC. Keep the
+	// exclusive volume lock until every request has stopped, even on that path.
+	var active sync.WaitGroup
+	var gate sync.Mutex
+	closing := false
+	guarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gate.Lock()
+		if closing {
+			gate.Unlock()
+			http.Error(w, "shutting down", http.StatusServiceUnavailable)
+			return
+		}
+		active.Add(1)
+		gate.Unlock()
+		defer active.Done()
+		handler.ServeHTTP(w, r)
+	})
+	httpServer := newHTTPServer(cfg.Addr(), guarded)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	goDone := make(chan struct{})
+	go func() {
+		defer close(goDone)
+		reap.Run(ctx, time.Minute)
+	}()
+	// Quiesce handlers before joining the reaper: a handler may hold a site
+	// lock that a sweep is waiting for. Both finish before SQLite is closed.
+	defer func() {
+		stop()
+		gate.Lock()
+		closing = true
+		gate.Unlock()
+		_ = httpServer.Close()
+		active.Wait()
+		<-goDone
+	}()
 
 	serveErr := make(chan error, 1)
 	go func() {
