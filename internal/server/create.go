@@ -26,7 +26,7 @@ import (
 const createAttempts = 5
 
 var (
-	errMultipart = errors.New("expected multipart/form-data with exactly one ZIP file field named file")
+	errMultipart = extract.ErrMultipart
 	errCollision = errors.New("site ID reservation attempts exhausted")
 )
 
@@ -118,15 +118,10 @@ func (s *siteRoutes) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	archive, err := os.CreateTemp(work, "archive-")
+	mr := multipart.NewReader(r.Body, params["boundary"])
+	first, err := mr.NextRawPart()
 	if err != nil {
-		s.createError(w, err)
-		return
-	}
-	defer archive.Close()
-	compressedBytes, err := readZIPPart(r.Body, params["boundary"], archive)
-	if err != nil {
-		s.createError(w, err)
+		s.createError(w, multipartError(err))
 		return
 	}
 	tree := filepath.Join(work, "tree")
@@ -134,9 +129,34 @@ func (s *siteRoutes) create(w http.ResponseWriter, r *http.Request) {
 		s.createError(w, err)
 		return
 	}
-	result, err := s.extractZIP(r.Context(), archive, compressedBytes, tree, extract.Limits{
-		SizeBytes: cfg.MaxSiteSize, FileCount: cfg.MaxFileCount,
-	})
+	limits := extract.Limits{SizeBytes: cfg.MaxSiteSize, FileCount: cfg.MaxFileCount}
+	var result extract.Result
+	var uploadedBytes int64
+	switch first.FormName() {
+	case "file":
+		archive, createErr := os.CreateTemp(work, "archive-")
+		if createErr != nil {
+			s.createError(w, createErr)
+			return
+		}
+		defer archive.Close()
+		uploadedBytes, err = readZIPPart(mr, first, archive)
+		if err == nil {
+			result, err = s.extractZIP(r.Context(), archive, uploadedBytes, tree, limits)
+		}
+	case "files":
+		result, uploadedBytes, err = extract.FromMultipart(r.Context(), first, mr, tree, limits)
+	default:
+		err = errMultipart
+	}
+	if err == nil {
+		// Account for epilogues after the closing boundary under the same
+		// request limit, even when the multipart reader buffered ahead.
+		_, err = io.Copy(io.Discard, r.Body)
+		if err != nil {
+			err = multipartError(err)
+		}
+	}
 	if err != nil {
 		s.createError(w, err)
 		return
@@ -148,17 +168,12 @@ func (s *siteRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.deps.Metrics.SitesCreated.Inc()
-	s.deps.Metrics.UploadBytes.Add(float64(compressedBytes))
+	s.deps.Metrics.UploadBytes.Add(float64(uploadedBytes))
 	s.deps.Logger.Info("site created", "id", row.ID, "expires_at", row.ExpiresAt, "size_bytes", row.SizeBytes, "file_count", row.FileCount)
 	writeJSON(w, http.StatusCreated, createdSite{row.ID, cfg.SiteURL(row.ID), row.ExpiresAt})
 }
 
-func readZIPPart(body io.Reader, boundary string, dst *os.File) (int64, error) {
-	mr := multipart.NewReader(body, boundary)
-	part, err := mr.NextRawPart()
-	if err != nil {
-		return 0, multipartError(err)
-	}
+func readZIPPart(mr *multipart.Reader, part *multipart.Part, dst *os.File) (int64, error) {
 	if part.FormName() != "file" || part.FileName() == "" {
 		return 0, errMultipart
 	}
@@ -173,12 +188,6 @@ func readZIPPart(body io.Reader, boundary string, dst *os.File) (int64, error) {
 		return 0, errMultipart
 	}
 	if err != io.EOF {
-		return 0, multipartError(err)
-	}
-	// The multipart reader may stop at the closing boundary. Its buffered
-	// read-ahead was counted already; drain the unread epilogue through the
-	// same MaxBytesReader before admitting the request.
-	if _, err := io.Copy(io.Discard, body); err != nil {
 		return 0, multipartError(err)
 	}
 	return n, nil
