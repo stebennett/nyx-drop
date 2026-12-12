@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -46,7 +47,7 @@ func Open(dataDir string) (*DB, error) {
 	dsn := url.URL{
 		Scheme:   "file",
 		Path:     filepath.ToSlash(path),
-		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)",
+		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=synchronous(FULL)",
 	}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
@@ -61,7 +62,40 @@ func Open(dataDir string) (*DB, error) {
 		db.Close()
 		return nil, err
 	}
+	// Do not reconcile filesystem evidence against a readable but uncheckpointed
+	// SQLite decision. This barrier precedes update recovery and generic sweeps.
+	if err := startupBarrier(db, filepath.Dir(path)); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("startup durability barrier: %w", err)
+	}
 	return &DB{db: db}, nil
+}
+
+func startupBarrier(db *sql.DB, parent string) error {
+	var journal string
+	var syncMode int
+	if err := db.QueryRow(`PRAGMA journal_mode`).Scan(&journal); err != nil {
+		return err
+	}
+	if err := db.QueryRow(`PRAGMA synchronous`).Scan(&syncMode); err != nil {
+		return err
+	}
+	if journal != "wal" || syncMode != 2 {
+		return fmt.Errorf("requires SQLite WAL/FULL (got %s/%d)", journal, syncMode)
+	}
+	var busy, frames, checkpointed int
+	if err := db.QueryRow(`PRAGMA wal_checkpoint(FULL)`).Scan(&busy, &frames, &checkpointed); err != nil {
+		return err
+	}
+	if busy != 0 || frames != checkpointed {
+		return fmt.Errorf("incomplete WAL checkpoint (busy=%d, frames=%d, checkpointed=%d)", busy, frames, checkpointed)
+	}
+	dir, err := os.Open(parent)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 func (d *DB) Close() error { return d.db.Close() }
@@ -121,6 +155,24 @@ func changed(result sql.Result, err error) error {
 // Expired returns nonpermanent site IDs whose expiry is at or before now.
 func (d *DB) Expired(ctx context.Context, now time.Time) ([]string, error) {
 	rows, err := d.db.QueryContext(ctx, `SELECT id FROM sites WHERE permanent = 0 AND expires_at <= ?`, encodeTime(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// IDs returns the IDs of all persisted rows for startup reconciliation.
+func (d *DB) IDs(ctx context.Context) ([]string, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT id FROM sites`)
 	if err != nil {
 		return nil, err
 	}

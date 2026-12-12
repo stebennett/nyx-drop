@@ -3,6 +3,7 @@ package main
 import (
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -10,8 +11,24 @@ import (
 	"time"
 )
 
-func TestRun_StoreOpenError(t *testing.T) {
-	// Reserve the configured port so skipping store.Open fails promptly
+func TestRun_RecoveryFailureBeforeListener(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "updates", "quiet-otter-abc123"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{
+		"BASE_DOMAIN": "test.local", "UPLOAD_TOKEN": "test", "GITHUB_CLIENT_ID": "test",
+		"GITHUB_CLIENT_SECRET": "test", "ADMIN_GITHUB_USER": "test", "SESSION_SECRET": "test",
+		"DATA_DIR": dir, "PORT": "1",
+	}
+	err := run(func(key string) string { return env[key] })
+	if err == nil || !strings.Contains(err.Error(), "private updates require recovery") {
+		t.Fatalf("run()=%v; want recovery failure before listener", err)
+	}
+}
+
+func TestRun_MissingVolumeBeforeListener(t *testing.T) {
+	// Reserve the configured port so skipping volume acquisition fails promptly
 	// with a listen error instead of blocking in run.
 	listener, err := net.Listen("tcp", ":0")
 	if err != nil {
@@ -29,8 +46,8 @@ func TestRun_StoreOpenError(t *testing.T) {
 		"PORT":                 strconv.Itoa(listener.Addr().(*net.TCPAddr).Port),
 	}
 	err = run(func(key string) string { return env[key] })
-	if err == nil || !strings.Contains(err.Error(), "store: ping") {
-		t.Fatalf("run() = %v, want store startup error", err)
+	if err == nil || !strings.Contains(err.Error(), "volume ownership:") {
+		t.Fatalf("run() = %v, want missing-volume startup error", err)
 	}
 }
 

@@ -35,16 +35,20 @@ var (
 type siteRoutes struct {
 	*srv
 	tmpDir, sitesDir string
-	locks            lock.Sites
+	locks            *lock.Sites
 	newSlug          func() string
 	extractZIP       func(context.Context, io.ReaderAt, int64, string, extract.Limits) (extract.Result, error)
 	rename           func(string, string) error
 }
 
 func (s *srv) registerSiteRoutes() error {
+	locks := s.deps.Locks
+	if locks == nil {
+		locks = &lock.Sites{}
+	}
 	routes := &siteRoutes{
 		srv: s, tmpDir: filepath.Join(s.deps.Config.DataDir, "tmp"), sitesDir: filepath.Join(s.deps.Config.DataDir, "sites"),
-		newSlug: slug.New, extractZIP: extract.ZIP, rename: os.Rename,
+		locks: locks, newSlug: slug.New, extractZIP: extract.ZIP, rename: os.Rename,
 	}
 	for _, dir := range []string{routes.tmpDir, routes.sitesDir} {
 		if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
@@ -149,6 +153,9 @@ func (s *siteRoutes) create(w http.ResponseWriter, r *http.Request) {
 	}
 	s.deps.Metrics.SitesCreated.Inc()
 	s.deps.Metrics.UploadBytes.Add(float64(compressedBytes))
+	if err := s.deps.Metrics.RefreshSiteCounts(r.Context(), s.deps.Store); err != nil {
+		s.deps.Logger.Error("refresh site gauges", "site", row.ID, "error", err)
+	}
 	s.deps.Logger.Info("site created", "id", row.ID, "expires_at", row.ExpiresAt, "size_bytes", row.SizeBytes, "file_count", row.FileCount)
 	writeJSON(w, http.StatusCreated, createdSite{row.ID, cfg.SiteURL(row.ID), row.ExpiresAt})
 }
