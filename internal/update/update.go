@@ -729,7 +729,10 @@ func renameNoReplace(src, dst string) error {
 		return err
 	}
 	atFDCWD := uintptr(^uint(99))
-	_, _, errno := syscall.RawSyscall6(syscall.SYS_RENAMEAT2, atFDCWD, uintptr(unsafe.Pointer(a)), atFDCWD, uintptr(unsafe.Pointer(b)), 1, 0)
+	if renameat2Syscall == 0 {
+		return errors.New("renameat2 unsupported on this architecture")
+	}
+	_, _, errno := syscall.RawSyscall6(renameat2Syscall, atFDCWD, uintptr(unsafe.Pointer(a)), atFDCWD, uintptr(unsafe.Pointer(b)), 1, 0)
 	if errno != 0 {
 		return &os.LinkError{Op: "renameat2", Old: src, New: dst, Err: errno}
 	}
