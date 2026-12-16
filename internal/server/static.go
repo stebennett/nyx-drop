@@ -15,6 +15,7 @@ import (
 
 	"nyx-drop/internal/slug"
 	"nyx-drop/internal/store"
+	"nyx-drop/internal/update"
 )
 
 func (s *siteRoutes) serve(w http.ResponseWriter, r *http.Request, id string) {
@@ -28,6 +29,11 @@ func (s *siteRoutes) serve(w http.ResponseWriter, r *http.Request, id string) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	stamp := s.updates.Stamp(id)
+	if stamp&1 != 0 {
+		s.serveNotFound(w, r)
 		return
 	}
 	row, err := s.deps.Store.Get(r.Context(), id)
@@ -63,6 +69,10 @@ func (s *siteRoutes) serve(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	defer root.Close()
+	if err := update.VerifyRoot(root, row.ContentGeneration); err != nil {
+		s.serveNotFound(w, r)
+		return
+	}
 
 	name, trailingSlash, ok := requestPath(r.URL.Path)
 	if !ok {
@@ -75,12 +85,21 @@ func (s *siteRoutes) serve(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	defer file.Close()
-	// Sites are immutable in this slice. The publication identity and final
-	// path identify the representation without re-reading large files on
-	// HEAD/Range. PUT must bind this validator to its selected generation.
-	key := id + "\x00" + row.CreatedAt.Format(time.RFC3339Nano) + "\x00" + servedName
+	if !s.updates.Current(id, stamp) {
+		s.serveNotFound(w, r)
+		return
+	}
+	// The representation validator is bound to the selected content generation.
+	key := id + "\x00" + row.CreatedAt.Format(time.RFC3339Nano) + "\x00" + row.ContentGeneration + "\x00" + servedName
 	w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256([]byte(key))))
-	http.ServeContent(w, r, path.Base(servedName), row.CreatedAt, file)
+	// HTTP dates have one-second resolution. Updated revisions can share a
+	// Last-Modified timestamp, so never validate their bytes with an older
+	// If-Modified-Since value; ETag remains generation-specific.
+	modtime := row.UpdatedAt
+	if row.ContentGeneration != "" {
+		modtime = time.Time{}
+	}
+	http.ServeContent(w, r, path.Base(servedName), modtime, file)
 }
 
 func requestPath(urlPath string) (name string, trailingSlash, ok bool) {

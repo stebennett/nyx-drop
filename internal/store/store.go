@@ -31,11 +31,15 @@ type Site struct {
 	SizeBytes int64
 	FileCount int
 	Source    string // "api" or "web"
+	// ContentGeneration is empty for an untagged tree (SQL NULL); otherwise
+	// it is the 32-character lowercase hex operation ID of the installed tree.
+	ContentGeneration string
 }
 
 // DB is a SQLite-backed store. It is safe for concurrent use.
 type DB struct {
-	db *sql.DB
+	db       *sql.DB
+	dbParent string
 }
 
 // Open opens drop.db in an existing data directory and applies pending migrations.
@@ -68,7 +72,7 @@ func Open(dataDir string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("startup durability barrier: %w", err)
 	}
-	return &DB{db: db}, nil
+	return &DB{db: db, dbParent: filepath.Dir(path)}, nil
 }
 
 func startupBarrier(db *sql.DB, parent string) error {
@@ -102,11 +106,11 @@ func (d *DB) Close() error { return d.db.Close() }
 
 func (d *DB) Ping(ctx context.Context) error { return d.db.PingContext(ctx) }
 
-const siteColumns = "id, created_at, updated_at, expires_at, permanent, size_bytes, file_count, source"
+const siteColumns = "id, created_at, updated_at, expires_at, permanent, size_bytes, file_count, source, content_generation"
 
 // Create inserts a temporary site, regardless of s.Permanent.
 func (d *DB) Create(ctx context.Context, s Site) error {
-	_, err := d.db.ExecContext(ctx, `INSERT INTO sites (`+siteColumns+`) VALUES (?, ?, ?, ?, 0, ?, ?, ?)`,
+	_, err := d.db.ExecContext(ctx, `INSERT INTO sites (id, created_at, updated_at, expires_at, permanent, size_bytes, file_count, source) VALUES (?, ?, ?, ?, 0, ?, ?, ?)`,
 		s.ID, encodeTime(s.CreatedAt), encodeTime(s.UpdatedAt), encodeTime(s.ExpiresAt), s.SizeBytes, s.FileCount, s.Source)
 	var sqliteErr *sqlite.Error
 	if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY {
@@ -124,29 +128,45 @@ func (d *DB) Get(ctx context.Context, id string) (Site, error) {
 }
 
 func (d *DB) Touch(ctx context.Context, id string, updatedAt, expiresAt time.Time, size int64, files int) error {
-	return changed(d.db.ExecContext(ctx, `UPDATE sites SET updated_at = ?, expires_at = ?, size_bytes = ?, file_count = ? WHERE id = ?`,
-		encodeTime(updatedAt), encodeTime(expiresAt), size, files, id))
+	result, err := d.db.ExecContext(ctx, `UPDATE sites SET updated_at = ?, expires_at = ?, size_bytes = ?, file_count = ?
+		WHERE id = ? AND NOT EXISTS (SELECT 1 FROM update_intents WHERE site_id = ?)`,
+		encodeTime(updatedAt), encodeTime(expiresAt), size, files, id, id)
+	return d.changedWithoutIntent(ctx, id, result, err)
 }
 
 // SetPermanent preserves the stored expiry when v is true, and replaces it
 // with newExpiry when v is false.
 func (d *DB) SetPermanent(ctx context.Context, id string, v bool, newExpiry time.Time) error {
 	if v {
-		return changed(d.db.ExecContext(ctx, `UPDATE sites SET permanent = 1 WHERE id = ?`, id))
+		result, err := d.db.ExecContext(ctx, `UPDATE sites SET permanent = 1 WHERE id = ?
+			AND NOT EXISTS (SELECT 1 FROM update_intents WHERE site_id = ?)`, id, id)
+		return d.changedWithoutIntent(ctx, id, result, err)
 	}
-	return changed(d.db.ExecContext(ctx, `UPDATE sites SET permanent = 0, expires_at = ? WHERE id = ?`, encodeTime(newExpiry), id))
+	result, err := d.db.ExecContext(ctx, `UPDATE sites SET permanent = 0, expires_at = ? WHERE id = ?
+		AND NOT EXISTS (SELECT 1 FROM update_intents WHERE site_id = ?)`, encodeTime(newExpiry), id, id)
+	return d.changedWithoutIntent(ctx, id, result, err)
 }
 
 func (d *DB) Delete(ctx context.Context, id string) error {
-	return changed(d.db.ExecContext(ctx, `DELETE FROM sites WHERE id = ?`, id))
+	result, err := d.db.ExecContext(ctx, `DELETE FROM sites WHERE id = ?
+		AND NOT EXISTS (SELECT 1 FROM update_intents WHERE site_id = ?)`, id, id)
+	return d.changedWithoutIntent(ctx, id, result, err)
 }
 
-func changed(result sql.Result, err error) error {
+func (d *DB) changedWithoutIntent(ctx context.Context, id string, result sql.Result, err error) error {
 	if err != nil {
 		return err
 	}
 	rows, err := result.RowsAffected()
 	if err == nil && rows == 0 {
+		var exists int
+		checkErr := d.db.QueryRowContext(ctx, `SELECT 1 FROM update_intents WHERE site_id = ?`, id).Scan(&exists)
+		if checkErr == nil {
+			return ErrUpdateConflict
+		}
+		if !errors.Is(checkErr, sql.ErrNoRows) {
+			return checkErr
+		}
 		return ErrNotFound
 	}
 	return err
@@ -202,8 +222,12 @@ func encodeTime(t time.Time) string { return t.UTC().Format(timeLayout) }
 func scanSite(row interface{ Scan(...any) error }) (Site, error) {
 	var s Site
 	var created, updated, expires string
-	if err := row.Scan(&s.ID, &created, &updated, &expires, &s.Permanent, &s.SizeBytes, &s.FileCount, &s.Source); err != nil {
+	var generation sql.NullString
+	if err := row.Scan(&s.ID, &created, &updated, &expires, &s.Permanent, &s.SizeBytes, &s.FileCount, &s.Source, &generation); err != nil {
 		return Site{}, err
+	}
+	if generation.Valid {
+		s.ContentGeneration = generation.String
 	}
 	for _, ts := range []struct {
 		column, text string

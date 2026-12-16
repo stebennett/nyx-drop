@@ -18,6 +18,7 @@ import (
 	"nyx-drop/internal/lock"
 	"nyx-drop/internal/metrics"
 	"nyx-drop/internal/store"
+	"nyx-drop/internal/update"
 )
 
 // HealthFunc reports process readiness. In production it checks the DB and
@@ -34,6 +35,7 @@ type Deps struct {
 	Registry        *prometheus.Registry // for the /metrics handler
 	Health          HealthFunc
 	Store           *store.DB            // nil only for routing/readiness fixtures
+	Updates         *update.Coordinator  // shared with reaper; nil creates a fixture coordinator
 	Locks           *lock.Sites          // shared with the reaper; nil creates a private set for fixtures
 	GitHubEndpoints auth.GitHubEndpoints // zero value uses GitHub; tests can inject a stub
 }

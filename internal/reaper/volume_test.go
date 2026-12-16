@@ -49,7 +49,7 @@ func TestVolumeLockRejectsSymlink(t *testing.T) {
 
 func TestStartupRejectsSeparateSiteStorageMount(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"sites", "tmp"} {
+	for _, name := range []string{"sites", "tmp", "updates"} {
 		if err := os.Mkdir(filepath.Join(dir, name), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -68,7 +68,7 @@ func TestStartupRejectsSeparateSiteStorageMount(t *testing.T) {
 	if err := validateStorage(rel, map[string]bool{filepath.Join(dir, "tmp"): true}); err == nil {
 		t.Fatal("relative DATA_DIR bypassed mount detection")
 	}
-	for _, name := range []string{"sites", "tmp", "sites/child"} {
+	for _, name := range []string{"sites", "tmp", "updates", "sites/child", "updates/child"} {
 		mounts := map[string]bool{filepath.Join(dir, name): true}
 		if err := validateStorage(dir, mounts); err == nil {
 			t.Fatalf("accepted mount %s", name)

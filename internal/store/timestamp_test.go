@@ -38,7 +38,7 @@ func TestGet_RejectsInvalidStoredTimestamps(t *testing.T) {
 		{"updated", encodeTime(base), "bad", encodeTime(base)},
 		{"expires", encodeTime(base), encodeTime(base), "bad"},
 	} {
-		if _, err := d.db.Exec(`INSERT INTO sites VALUES (?, ?, ?, ?, 0, 0, 0, 'api')`, tc.id, tc.created, tc.updated, tc.expires); err != nil {
+		if _, err := d.db.Exec(`INSERT INTO sites (id, created_at, updated_at, expires_at, permanent, size_bytes, file_count, source) VALUES (?, ?, ?, ?, 0, 0, 0, 'api')`, tc.id, tc.created, tc.updated, tc.expires); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := d.Get(t.Context(), tc.id); err == nil || !strings.Contains(err.Error(), tc.id+"_at") {

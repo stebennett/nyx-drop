@@ -1,8 +1,23 @@
 # REVIEW-02 — Crash-safe PUT rollback and restart recovery
 
-**Status:** design for [CARD-006](../cards/CARD-006-update-site-put/card.md),
+**Status:** implementation contract for [CARD-006](../cards/CARD-006-update-site-put/card.md),
 with a startup ordering contract for [CARD-005](../cards/CARD-005-reaper/card.md).
-No runtime behavior is implemented by this document.
+
+## Enforced process ordering
+
+`cmd/drop/main.go` acquires the volume lock before opening/migrating SQLite.
+`store.Open` verifies WAL/FULL, completes a FULL checkpoint and syncs the DB
+parent before `update.Coordinator.Recover` reads any intent. The reaper's
+`Startup` calls that recovery **before** generic tmp/orphan reconciliation or
+its initial expiry sweep; a recovery error aborts startup without creating the
+HTTP listener or periodic ticker. The same coordinator and site locks are
+shared with the HTTP server and periodic reaper. Each PUT syncs the staged
+files/marker and both directory trees bottom-up, records `prepared`, fences
+public opens, syncs both parents after each non-overwriting rename, commits
+metadata plus `committed` in one FULL transaction, and only then clears the
+fence. A failed rollback retains the fence and evidence; a known committed
+winner remains servable if backup cleanup fails. Startup recovery is
+idempotent and never treats the private `updates` tree as generic tmp.
 
 ## Decision and invariants
 

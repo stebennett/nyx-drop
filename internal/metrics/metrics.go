@@ -17,6 +17,7 @@ type Metrics struct {
 	countsMu       sync.Mutex // serialize DB snapshot and both gauge writes
 	HTTPDuration   *prometheus.HistogramVec
 	SitesCreated   prometheus.Counter
+	SitesUpdated   prometheus.Counter
 	SitesReaped    prometheus.Counter
 	ReapErrors     prometheus.Counter
 	SitesActive    prometheus.Gauge
@@ -40,6 +41,7 @@ func New(reg prometheus.Registerer) *Metrics {
 			Name: "sites_created_total",
 			Help: "Total number of sites successfully published.",
 		}),
+		SitesUpdated: prometheus.NewCounter(prometheus.CounterOpts{Name: "sites_updated_total", Help: "Total durable site replacements."}),
 		SitesReaped: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "sites_reaped_total", Help: "Total site rows removed after expiry.",
 		}),
@@ -57,7 +59,7 @@ func New(reg prometheus.Registerer) *Metrics {
 			Help: "Total uploaded ZIP bytes for successfully published sites.",
 		}),
 	}
-	reg.MustRegister(m.HTTPDuration, m.SitesCreated, m.SitesReaped, m.ReapErrors, m.SitesActive, m.SitesPermanent, m.UploadBytes)
+	reg.MustRegister(m.HTTPDuration, m.SitesCreated, m.SitesUpdated, m.SitesReaped, m.ReapErrors, m.SitesActive, m.SitesPermanent, m.UploadBytes)
 
 	return m
 }

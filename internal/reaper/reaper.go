@@ -167,7 +167,7 @@ func (r *Reaper) failed(event, id string, err error) {
 }
 
 func (r *Reaper) initDirs() error {
-	for _, name := range []string{"sites", "tmp"} {
+	for _, name := range []string{"sites", "tmp", "updates"} {
 		path := filepath.Join(r.dataDir, name)
 		if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("create %s: %w", name, err)
@@ -203,7 +203,7 @@ func validateStorage(dataDir string, mounts map[string]bool) error {
 		return err
 	}
 	dev := base.Sys().(*syscall.Stat_t).Dev
-	for _, name := range []string{"sites", "tmp"} {
+	for _, name := range []string{"sites", "tmp", "updates"} {
 		path := filepath.Join(root, name)
 		info, err := os.Lstat(path)
 		if err != nil {
@@ -340,6 +340,10 @@ func (r *Reaper) reconcile(ctx context.Context) error {
 	}
 	return nil
 }
+
+// SafeRemoveTree removes app-owned debris only after validating every descendant.
+// The parent must already be a verified private storage directory.
+func SafeRemoveTree(path string) error { return safeRemoveTree(path) }
 
 // safeRemoveTree refuses symlinks, special entries and mount crossings before
 // removal; it never follows a link outside app-owned storage. If it fails,
