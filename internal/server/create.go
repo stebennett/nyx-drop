@@ -21,6 +21,7 @@ import (
 	"nyx-drop/internal/lock"
 	"nyx-drop/internal/slug"
 	"nyx-drop/internal/store"
+	"nyx-drop/internal/update"
 )
 
 const createAttempts = 5
@@ -36,6 +37,7 @@ type siteRoutes struct {
 	*srv
 	tmpDir, sitesDir string
 	locks            *lock.Sites
+	updates          *update.Coordinator
 	newSlug          func() string
 	extractZIP       func(context.Context, io.ReaderAt, int64, string, extract.Limits) (extract.Result, error)
 	rename           func(string, string) error
@@ -46,10 +48,23 @@ func (s *srv) registerSiteRoutes() error {
 	if locks == nil {
 		locks = &lock.Sites{}
 	}
+	dataDir, err := filepath.Abs(s.deps.Config.DataDir)
+	if err != nil {
+		return err
+	}
 	routes := &siteRoutes{
-		srv: s, tmpDir: filepath.Join(s.deps.Config.DataDir, "tmp"), sitesDir: filepath.Join(s.deps.Config.DataDir, "sites"),
+		srv: s, tmpDir: filepath.Join(dataDir, "tmp"), sitesDir: filepath.Join(dataDir, "sites"),
 		locks: locks, newSlug: slug.New, extractZIP: extract.ZIP, rename: os.Rename,
 	}
+	updates := s.deps.Updates
+	if updates == nil {
+		var err error
+		updates, err = update.New(s.deps.Store, s.deps.Config.DataDir)
+		if err != nil {
+			return err
+		}
+	}
+	routes.updates = updates
 	for _, dir := range []string{routes.tmpDir, routes.sitesDir} {
 		if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("initialize site storage: %w", err)
@@ -64,6 +79,7 @@ func (s *srv) registerSiteRoutes() error {
 	}
 	s.sites = routes
 	s.apexMux.Handle("POST /api/sites", requireUploadToken(s.deps.Config.UploadToken, http.HandlerFunc(routes.create)))
+	s.apexMux.Handle("PUT /api/sites/{id}", requireUploadToken(s.deps.Config.UploadToken, http.HandlerFunc(routes.update)))
 	s.apexMux.HandleFunc("/api/sites", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", http.MethodPost)
 		writeAPIError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -98,74 +114,12 @@ type createdSite struct {
 
 func (s *siteRoutes) create(w http.ResponseWriter, r *http.Request) {
 	cfg := s.deps.Config
-	if r.ContentLength > cfg.MaxUploadSize {
-		writeAPIError(w, http.StatusRequestEntityTooLarge, "upload exceeds maximum request size")
-		return
-	}
-
-	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
-		writeAPIError(w, http.StatusBadRequest, errMultipart.Error())
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, cfg.MaxUploadSize)
-	defer r.Body.Close()
-
-	work, err := os.MkdirTemp(s.tmpDir, "upload-")
+	result, uploadedBytes, work, err := s.stageUpload(w, r)
 	if err != nil {
 		s.createError(w, err)
 		return
 	}
-	defer func() {
-		if err := os.RemoveAll(work); err != nil {
-			s.deps.Logger.Error("clean upload staging", "error", err)
-		}
-	}()
-
-	mr := multipart.NewReader(r.Body, params["boundary"])
-	first, err := mr.NextRawPart()
-	if err != nil {
-		s.createError(w, multipartError(err))
-		return
-	}
-	tree := filepath.Join(work, "tree")
-	if err := os.Mkdir(tree, 0700); err != nil {
-		s.createError(w, err)
-		return
-	}
-	limits := extract.Limits{SizeBytes: cfg.MaxSiteSize, FileCount: cfg.MaxFileCount}
-	var result extract.Result
-	var uploadedBytes int64
-	switch first.FormName() {
-	case "file":
-		archive, createErr := os.CreateTemp(work, "archive-")
-		if createErr != nil {
-			s.createError(w, createErr)
-			return
-		}
-		defer archive.Close()
-		uploadedBytes, err = readZIPPart(mr, first, archive)
-		if err == nil {
-			result, err = s.extractZIP(r.Context(), archive, uploadedBytes, tree, limits)
-		}
-	case "files":
-		result, uploadedBytes, err = extract.FromMultipart(r.Context(), first, mr, tree, limits)
-	default:
-		err = errMultipart
-	}
-	if err == nil {
-		// Account for epilogues after the closing boundary under the same
-		// request limit, even when the multipart reader buffered ahead.
-		_, err = io.Copy(io.Discard, r.Body)
-		if err != nil {
-			err = multipartError(err)
-		}
-	}
-	if err != nil {
-		s.createError(w, err)
-		return
-	}
-
+	defer s.cleanStaging(work)
 	row, err := s.publish(r.Context(), result)
 	if err != nil {
 		s.createError(w, err)
@@ -178,6 +132,78 @@ func (s *siteRoutes) create(w http.ResponseWriter, r *http.Request) {
 	}
 	s.deps.Logger.Info("site created", "id", row.ID, "expires_at", row.ExpiresAt, "size_bytes", row.SizeBytes, "file_count", row.FileCount)
 	writeJSON(w, http.StatusCreated, createdSite{row.ID, cfg.SiteURL(row.ID), row.ExpiresAt})
+}
+
+func (s *siteRoutes) cleanStaging(work string) {
+	if err := os.RemoveAll(work); err != nil {
+		s.deps.Logger.Error("clean upload staging", "error", err)
+	}
+}
+
+// stageUpload is the identical request/extraction boundary for POST and PUT.
+func (s *siteRoutes) stageUpload(w http.ResponseWriter, r *http.Request) (extract.Result, int64, string, error) {
+	cfg := s.deps.Config
+	if r.ContentLength > cfg.MaxUploadSize {
+		return extract.Result{}, 0, "", &http.MaxBytesError{Limit: cfg.MaxUploadSize}
+	}
+
+	mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/form-data" || params["boundary"] == "" {
+		return extract.Result{}, 0, "", errMultipart
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, cfg.MaxUploadSize)
+	defer r.Body.Close()
+
+	work, err := os.MkdirTemp(s.tmpDir, "upload-")
+	if err != nil {
+		return extract.Result{}, 0, "", err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			s.cleanStaging(work)
+		}
+	}()
+
+	mr := multipart.NewReader(r.Body, params["boundary"])
+	first, err := mr.NextRawPart()
+	if err != nil {
+		return extract.Result{}, 0, "", multipartError(err)
+	}
+	tree := filepath.Join(work, "tree")
+	if err := os.Mkdir(tree, 0700); err != nil {
+		return extract.Result{}, 0, "", err
+	}
+	limits := extract.Limits{SizeBytes: cfg.MaxSiteSize, FileCount: cfg.MaxFileCount}
+	var result extract.Result
+	var uploadedBytes int64
+	switch first.FormName() {
+	case "file":
+		archive, createErr := os.CreateTemp(work, "archive-")
+		if createErr != nil {
+			return extract.Result{}, 0, "", createErr
+		}
+		defer archive.Close()
+		uploadedBytes, err = readZIPPart(mr, first, archive)
+		if err == nil {
+			result, err = s.extractZIP(r.Context(), archive, uploadedBytes, tree, limits)
+		}
+	case "files":
+		result, uploadedBytes, err = extract.FromMultipart(r.Context(), first, mr, tree, limits)
+	default:
+		err = errMultipart
+	}
+	if err == nil {
+		_, err = io.Copy(io.Discard, r.Body)
+		if err != nil {
+			err = multipartError(err)
+		}
+	}
+	if err != nil {
+		return extract.Result{}, 0, "", err
+	}
+	ok = true
+	return result, uploadedBytes, work, nil
 }
 
 func readZIPPart(mr *multipart.Reader, part *multipart.Part, dst *os.File) (int64, error) {

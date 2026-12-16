@@ -46,20 +46,20 @@ func TestOpen_SchemaAndPragmas(t *testing.T) {
 	if got := scalar[string](t, d.db, "PRAGMA journal_mode"); got != "wal" {
 		t.Errorf("journal_mode = %q, want wal", got)
 	}
-	for pragma, want := range map[string]int{"user_version": 1, "foreign_keys": 1, "busy_timeout": 5000, "synchronous": 2} {
+	for pragma, want := range map[string]int{"user_version": 2, "foreign_keys": 1, "busy_timeout": 5000, "synchronous": 2} {
 		if got := scalar[int](t, d.db, "PRAGMA "+pragma); got != want {
 			t.Errorf("%s = %d, want %d", pragma, got, want)
 		}
 	}
 	cols := scalar[string](t, d.db, "SELECT group_concat(name, ',') FROM (SELECT name FROM pragma_table_info('sites') ORDER BY cid)")
-	want := []string{"id", "created_at", "updated_at", "expires_at", "permanent", "size_bytes", "file_count", "source"}
+	want := []string{"id", "created_at", "updated_at", "expires_at", "permanent", "size_bytes", "file_count", "source", "content_generation"}
 	if !slices.Equal(strings.Split(cols, ","), want) {
 		t.Errorf("columns = %s, want %v", cols, want)
 	}
 	if got := scalar[string](t, d.db, "SELECT group_concat(name, ',') FROM (SELECT name FROM pragma_index_info('idx_sites_reap') ORDER BY seqno)"); got != "permanent,expires_at" {
 		t.Errorf("reap index = %q, want permanent,expires_at", got)
 	}
-	if _, err := d.db.Exec(`INSERT INTO sites VALUES ('bad', '', '', '', 2, 0, 0, 'api')`); err == nil {
+	if _, err := d.db.Exec(`INSERT INTO sites (id, created_at, updated_at, expires_at, permanent, size_bytes, file_count, source) VALUES ('bad', '', '', '', 2, 0, 0, 'api')`); err == nil {
 		t.Fatal("invalid permanent value was accepted")
 	}
 }
@@ -73,8 +73,8 @@ func TestOpen_ReopenPreservesRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	d = openStore(t, dir)
-	if got := scalar[int](t, d.db, "PRAGMA user_version"); got != 1 {
-		t.Errorf("version after reopen = %d, want 1", got)
+	if got := scalar[int](t, d.db, "PRAGMA user_version"); got != 2 {
+		t.Errorf("version after reopen = %d, want 2", got)
 	}
 	assertSite(t, d, want)
 }

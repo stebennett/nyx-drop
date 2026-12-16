@@ -49,6 +49,9 @@ func AcquireVolume(dataDir string) (func() error, error) {
 	}, nil
 }
 
+// MountedPaths reports all Linux mountpoints, including same-device bind mounts.
+func MountedPaths() (map[string]bool, error) { return mountedPaths() }
+
 // mountedPaths includes bind mounts whose device number matches their parent.
 // Refuse cleanup when the Linux mount table cannot be read or parsed.
 func mountedPaths() (map[string]bool, error) {

@@ -13,7 +13,15 @@ import (
 
 func TestRun_RecoveryFailureBeforeListener(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "updates", "quiet-otter-abc123"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "updates", "quiet-otter-abc123", "0123456789abcdef0123456789abcdef", "old"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Generic tmp reconciliation must not run after update recovery fails.
+	staged := filepath.Join(dir, "tmp", "upload-before-recovery", "tree", "keep")
+	if err := os.MkdirAll(filepath.Dir(staged), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, []byte("evidence"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	env := map[string]string{
@@ -22,8 +30,11 @@ func TestRun_RecoveryFailureBeforeListener(t *testing.T) {
 		"DATA_DIR": dir, "PORT": "1",
 	}
 	err := run(func(key string) string { return env[key] })
-	if err == nil || !strings.Contains(err.Error(), "private updates require recovery") {
+	if err == nil || !strings.Contains(err.Error(), "unreferenced backup") {
 		t.Fatalf("run()=%v; want recovery failure before listener", err)
+	}
+	if got, err := os.ReadFile(staged); err != nil || string(got) != "evidence" {
+		t.Fatalf("generic tmp sweep ran after failed recovery: %q %v", got, err)
 	}
 }
 

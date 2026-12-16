@@ -24,6 +24,7 @@ import (
 	"nyx-drop/internal/reaper"
 	"nyx-drop/internal/server"
 	"nyx-drop/internal/store"
+	"nyx-drop/internal/update"
 )
 
 // idleTimeout bounds how long a keep-alive connection may sit idle
@@ -81,7 +82,13 @@ func run(getenv func(string) string) error {
 	reg := prometheus.NewRegistry()
 	m := metrics.New(reg)
 	locks := &lock.Sites{}
-	reap := reaper.New(reaper.Deps{Store: st, DataDir: cfg.DataDir, Clock: clk, Locks: locks, Metrics: m, Logger: logger})
+	updates, err := update.New(st, cfg.DataDir)
+	if err != nil {
+		return fmt.Errorf("update storage: %w", err)
+	}
+	updates.Logger = logger
+	reap := reaper.New(reaper.Deps{Store: st, DataDir: cfg.DataDir, Clock: clk, Locks: locks, Metrics: m, Logger: logger,
+		RecoverUpdates: updates.Recover, SettleUpdate: updates.Settle})
 	// Recovery, generic reconciliation, and expiry all precede readiness.
 	if err := reap.Startup(context.Background()); err != nil {
 		return fmt.Errorf("startup reconciliation: %w", err)
@@ -95,6 +102,7 @@ func run(getenv func(string) string) error {
 		Registry: reg,
 		Health:   store.Readiness(st, cfg.DataDir),
 		Store:    st,
+		Updates:  updates,
 		Locks:    locks,
 	})
 	if err != nil {
