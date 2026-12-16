@@ -46,7 +46,7 @@ func TestOpen_SchemaAndPragmas(t *testing.T) {
 	if got := scalar[string](t, d.db, "PRAGMA journal_mode"); got != "wal" {
 		t.Errorf("journal_mode = %q, want wal", got)
 	}
-	for pragma, want := range map[string]int{"user_version": 1, "foreign_keys": 1, "busy_timeout": 5000, "synchronous": 1} {
+	for pragma, want := range map[string]int{"user_version": 1, "foreign_keys": 1, "busy_timeout": 5000, "synchronous": 2} {
 		if got := scalar[int](t, d.db, "PRAGMA "+pragma); got != want {
 			t.Errorf("%s = %d, want %d", pragma, got, want)
 		}
