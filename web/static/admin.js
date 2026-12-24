@@ -104,6 +104,57 @@ function sortMarker(button) {
   if (active) button.textContent += state.get("order") === "asc" ? " ▲" : " ▼";
 }
 
+async function changeSite(button, site, method, suffix) {
+  button.disabled = true;
+  try {
+    const response = await fetch(`/api/admin/sites/${encodeURIComponent(site.id)}${suffix}`, {
+      method, credentials: "same-origin",
+    });
+    if (response.status === 401) { location.href = "/auth/login"; return; }
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      showError(data.error || "Could not update site.");
+    }
+    // A 404 can mean the reaper won; refresh the stale row either way.
+    await load();
+  } catch (error) {
+    showError(error.message || "Could not update site.");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function actionsCell(site) {
+  const cell = document.createElement("td");
+  cell.className = "keep";
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = `btn-sm${site.permanent ? " btn-pinned" : ""}`;
+  toggle.textContent = site.permanent ? "Unpin" : "Keep forever";
+  toggle.setAttribute("aria-label", `${site.permanent ? "Unset permanence for" : "Make permanent"} ${site.id}`);
+  toggle.addEventListener("click", () => changeSite(toggle, site, site.permanent ? "DELETE" : "POST", "/permanent"));
+  const download = document.createElement("a");
+  download.className = "btn btn-sm";
+  download.href = `/api/admin/sites/${encodeURIComponent(site.id)}/download`;
+  download.textContent = "Download";
+  download.setAttribute("aria-label", `Download ${site.id} as ZIP`);
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "btn-sm btn-danger";
+  remove.textContent = "Delete";
+  remove.setAttribute("aria-label", `Delete ${site.id}`);
+  remove.addEventListener("click", () => {
+    if (window.confirm(`Delete ${site.id} and all its files? This cannot be undone.`)) {
+      changeSite(remove, site, "DELETE", "");
+    }
+  });
+  actions.append(toggle, download, remove);
+  cell.append(actions);
+  return cell;
+}
+
 async function load() {
   updateURL();
   const response = await fetch(`/api/admin/sites?${state}`, { credentials: "same-origin" });
@@ -114,7 +165,7 @@ async function load() {
   body.replaceChildren();
   if (data.sites.length === 0) {
     const cell = document.createElement("td");
-    cell.colSpan = 7;
+    cell.colSpan = 8;
     cell.className = "empty";
     cell.textContent = "No sites found.";
     const row = document.createElement("tr"); row.append(cell); body.append(row);
@@ -132,7 +183,7 @@ async function load() {
     const bytes = document.createElement("td"); bytes.className = "num"; bytes.textContent = size(site.size_bytes);
     const files = document.createElement("td"); files.className = "num"; files.textContent = String(site.file_count);
     const source = document.createElement("td"); source.textContent = site.source;
-    row.append(siteCell, created, updated, expires, bytes, files, source);
+    row.append(siteCell, created, updated, expires, bytes, files, source, actionsCell(site));
     body.append(row);
   }
   count.textContent = `${data.total} site${data.total === 1 ? "" : "s"}`;
