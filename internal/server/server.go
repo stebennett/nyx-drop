@@ -69,7 +69,7 @@ func New(d Deps) (http.Handler, error) {
 			return nil, err
 		}
 	}
-	if err := registerAdminRoutes(s.apexMux, d); err != nil {
+	if err := registerAdminRoutes(s.apexMux, d, s.sites); err != nil {
 		return nil, err
 	}
 	s.routed = requestLog(d.Logger)(instrument(d.Metrics, d.Config)(http.HandlerFunc(s.rootHost)))

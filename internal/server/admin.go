@@ -33,7 +33,7 @@ type adminAuth struct {
 	unauthorized *template.Template
 }
 
-func registerAdminRoutes(apex *http.ServeMux, d Deps) error {
+func registerAdminRoutes(apex *http.ServeMux, d Deps, sites *siteRoutes) error {
 	unauthorized, err := template.ParseFS(web.Files, "unauthorized.html")
 	if err != nil {
 		return err
@@ -77,6 +77,20 @@ func registerAdminRoutes(apex *http.ServeMux, d Deps) error {
 	api := http.NewServeMux()
 	if d.Store != nil {
 		api.Handle("GET /sites", a.listSites(d.Store, d.Config))
+		api.HandleFunc("POST /sites/{id}/permanent", a.siteAction(d, sites, "permanent"))
+		api.HandleFunc("DELETE /sites/{id}/permanent", a.siteAction(d, sites, "temporary"))
+		api.HandleFunc("GET /sites/{id}/download", a.siteAction(d, sites, "download"))
+		api.HandleFunc("DELETE /sites/{id}", a.siteAction(d, sites, "delete"))
+		for _, route := range []struct{ pattern, allow string }{
+			{"/sites/{id}/permanent", "POST, DELETE"},
+			{"/sites/{id}/download", "GET, HEAD"},
+			{"/sites/{id}", "DELETE"},
+		} {
+			api.HandleFunc(route.pattern, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Allow", route.allow)
+				writeAdminError(w, http.StatusMethodNotAllowed, "method not allowed")
+			})
+		}
 	}
 	api.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeAdminError(w, http.StatusNotFound, "not found")

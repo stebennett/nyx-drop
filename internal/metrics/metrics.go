@@ -18,6 +18,7 @@ type Metrics struct {
 	HTTPDuration   *prometheus.HistogramVec
 	SitesCreated   prometheus.Counter
 	SitesUpdated   prometheus.Counter
+	SitesDeleted   prometheus.Counter
 	SitesReaped    prometheus.Counter
 	ReapErrors     prometheus.Counter
 	SitesActive    prometheus.Gauge
@@ -42,6 +43,7 @@ func New(reg prometheus.Registerer) *Metrics {
 			Help: "Total number of sites successfully published.",
 		}),
 		SitesUpdated: prometheus.NewCounter(prometheus.CounterOpts{Name: "sites_updated_total", Help: "Total durable site replacements."}),
+		SitesDeleted: prometheus.NewCounter(prometheus.CounterOpts{Name: "sites_deleted_total", Help: "Total site rows removed by an admin."}),
 		SitesReaped: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "sites_reaped_total", Help: "Total site rows removed after expiry.",
 		}),
@@ -59,7 +61,7 @@ func New(reg prometheus.Registerer) *Metrics {
 			Help: "Total uploaded ZIP bytes for successfully published sites.",
 		}),
 	}
-	reg.MustRegister(m.HTTPDuration, m.SitesCreated, m.SitesUpdated, m.SitesReaped, m.ReapErrors, m.SitesActive, m.SitesPermanent, m.UploadBytes)
+	reg.MustRegister(m.HTTPDuration, m.SitesCreated, m.SitesUpdated, m.SitesDeleted, m.SitesReaped, m.ReapErrors, m.SitesActive, m.SitesPermanent, m.UploadBytes)
 
 	return m
 }
