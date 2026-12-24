@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deploy a site · Nyx Drop</title>
+<link rel="stylesheet" href="/static/app.css">
+<script type="module" src="/static/upload.js"></script>
+</head>
+<body>
+<header><div class="wordmark"><svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>Nyx <span class="dim">Drop</span></div></header>
+<main>
+<h1>Deploy a site</h1>
+<p class="sub">Drop a zip or a folder and get a URL. Sites fade when their lifetime ends unless made permanent.</p>
+<section class="card" id="ready">
+  <div class="dropzone" id="dropzone">
+    <p class="big">Drag &amp; drop a zip or a folder</p>
+    <p>HTML, CSS, JS and assets — we'll host the lot.</p>
+    <div class="browse-row">
+      <button type="button" id="choose-zip">Choose zip…</button>
+      <button type="button" id="choose-folder">Choose folder…</button>
+      <input class="sr-only" type="file" accept=".zip" id="zip-input" aria-label="Choose zip">
+      <input class="sr-only" type="file" webkitdirectory multiple id="folder-input" aria-label="Choose folder">
+    </div>
+  </div>
+</section>
+<section class="card" id="uploading" hidden aria-live="polite">
+  <div class="filemeta"><span class="name" id="upload-name"></span><span id="upload-size"></span></div>
+  <progress class="bar" id="progress" max="100" value="0"></progress>
+  <div class="pct-row"><span class="pct" id="percent">0%</span><button type="button" id="cancel">Cancel</button></div>
+</section>
+<section class="card center" id="success" hidden aria-live="polite">
+  <div class="status-icon ok" aria-hidden="true">✓</div>
+  <h2>Your site is live</h2>
+  <p class="slugline" id="slug"></p>
+  <div class="url-box"><a id="site-url" target="_blank" rel="noopener"></a><button type="button" class="btn-primary" id="copy">Copy</button></div>
+  <p class="expiry"><svg class="moon" viewBox="0 0 20 20" aria-hidden="true"><circle class="disc" cx="10" cy="10" r="8"/><circle class="lit" cx="10" cy="10" r="8"/></svg><span id="expiry"></span></p>
+  <div><button type="button" class="btn-quiet" id="again">Deploy another site</button></div>
+</section>
+<section class="card center" id="failed" hidden aria-live="polite">
+  <div class="status-icon err" aria-hidden="true">!</div>
+  <h2>Upload failed</h2>
+  <p class="error-msg" id="error"></p>
+  <button type="button" class="btn-primary" id="retry">Try again</button>
+  <button type="button" id="choose-another">Choose another file</button>
+</section>
+</main>
+</body>
+</html>

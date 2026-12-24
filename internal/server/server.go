@@ -48,6 +48,7 @@ type srv struct {
 	metricsH      http.Handler
 	routed        http.Handler
 	sites         *siteRoutes
+	grants        *auth.GrantStore
 }
 
 // New renders the 404 page once and wires routing + middleware into a
@@ -63,13 +64,14 @@ func New(d Deps) (http.Handler, error) {
 		notFoundBytes: notFoundBytes,
 		apexMux:       http.NewServeMux(),
 		metricsH:      promhttp.HandlerFor(d.Registry, promhttp.HandlerOpts{}),
+		grants:        auth.NewGrantStore(d.Config.SessionSecret),
 	}
 	if d.Store != nil {
 		if err := s.registerSiteRoutes(); err != nil {
 			return nil, err
 		}
 	}
-	if err := registerAdminRoutes(s.apexMux, d); err != nil {
+	if err := registerAdminRoutes(s.apexMux, d, s.serveNotFound); err != nil {
 		return nil, err
 	}
 	s.routed = requestLog(d.Logger)(instrument(d.Metrics, d.Config)(http.HandlerFunc(s.rootHost)))

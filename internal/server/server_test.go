@@ -216,7 +216,25 @@ func TestBranded404_UsesConfiguredLocalOrigin(t *testing.T) {
 	}
 }
 
-func TestApex_404Placeholder(t *testing.T) {
+func TestApexNotFound(t *testing.T) {
+	h, _ := newTestServer(t, nil)
+	for _, path := range []string{"/missing", "/static/missing"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = testBaseDomain
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		assertBranded404(t, rec)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/missing", nil)
+	req.Host = testBaseDomain
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 404 || rec.Header().Get("Content-Type") != "application/json" || !strings.Contains(rec.Body.String(), `"error":"not found"`) {
+		t.Fatalf("unknown API = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestApexUploadPage(t *testing.T) {
 	h, _ := newTestServer(t, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -224,11 +242,17 @@ func TestApex_404Placeholder(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusNotFound {
-		t.Errorf("status = %d, want 404", rec.Code)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Deploy a site") {
+		t.Fatalf("apex upload page = %d %s", rec.Code, rec.Body)
 	}
-	if strings.Contains(rec.Body.String(), "faded into the night") {
-		t.Errorf("apex 404 should be Go's plain ServeMux placeholder, not the branded page; body:\n%s", rec.Body.String())
+	for _, asset := range []string{"/static/app.css", "/static/upload.js"} {
+		req := httptest.NewRequest(http.MethodGet, asset, nil)
+		req.Host = testBaseDomain
+		res := httptest.NewRecorder()
+		h.ServeHTTP(res, req)
+		if res.Code != http.StatusOK || res.Body.Len() == 0 {
+			t.Fatalf("asset %s = %d %s", asset, res.Code, res.Body)
+		}
 	}
 }
 

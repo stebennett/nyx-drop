@@ -33,7 +33,7 @@ type adminAuth struct {
 	unauthorized *template.Template
 }
 
-func registerAdminRoutes(apex *http.ServeMux, d Deps) error {
+func registerAdminRoutes(apex *http.ServeMux, d Deps, notFound http.HandlerFunc) error {
 	unauthorized, err := template.ParseFS(web.Files, "unauthorized.html")
 	if err != nil {
 		return err
@@ -58,6 +58,11 @@ func registerAdminRoutes(apex *http.ServeMux, d Deps) error {
 		apex.HandleFunc("HEAD "+path, authGetOnly)
 	}
 	apex.Handle("POST /auth/logout", a.guard(false, http.HandlerFunc(a.logout)))
+	apex.HandleFunc("/auth/logout", func(w http.ResponseWriter, _ *http.Request) {
+		authResponseHeaders(w)
+		w.Header().Set("Allow", http.MethodPost)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	})
 
 	// Register future admin pages/actions on these sub-muxes, not the apex
 	// mux, so new method-specific patterns inherit both auth checks.
@@ -65,6 +70,14 @@ func registerAdminRoutes(apex *http.ServeMux, d Deps) error {
 	if err != nil {
 		return err
 	}
+	uploadPage, err := web.Files.ReadFile("upload.html")
+	if err != nil {
+		return err
+	}
+	apex.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(uploadPage)
+	})
 	staticFiles, err := fs.Sub(web.Files, "static")
 	if err != nil {
 		return err
@@ -87,7 +100,19 @@ func registerAdminRoutes(apex *http.ServeMux, d Deps) error {
 	apiHandler := a.guard(false, http.StripPrefix("/api/admin", api))
 	apex.Handle("/api/admin", apiHandler)
 	apex.Handle("/api/admin/", apiHandler)
-	apex.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(staticFiles)))
+	apex.Handle("GET /static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/static/")
+		info, err := fs.Stat(staticFiles, path)
+		if err != nil || info.IsDir() {
+			notFound(w, r)
+			return
+		}
+		http.StripPrefix("/static/", http.FileServerFS(staticFiles)).ServeHTTP(w, r)
+	}))
+	apex.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		writeAPIError(w, http.StatusNotFound, "not found")
+	})
+	apex.HandleFunc("/", notFound)
 	return nil
 }
 

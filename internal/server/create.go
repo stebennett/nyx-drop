@@ -78,8 +78,13 @@ func (s *srv) registerSiteRoutes() error {
 		}
 	}
 	s.sites = routes
-	s.apexMux.Handle("POST /api/sites", requireUploadToken(s.deps.Config.UploadToken, http.HandlerFunc(routes.create)))
+	s.apexMux.Handle("POST /api/sites", requireUploadAuth(s.deps.Config.UploadToken, s.grants, s.deps.Clock.Now, http.HandlerFunc(routes.create)))
 	s.apexMux.Handle("PUT /api/sites/{id}", requireUploadToken(s.deps.Config.UploadToken, http.HandlerFunc(routes.update)))
+	s.apexMux.HandleFunc("GET /api/upload-grant", s.uploadGrant)
+	s.apexMux.HandleFunc("/api/upload-grant", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Allow", http.MethodGet)
+		writeAPIError(w, http.StatusMethodNotAllowed, "method not allowed")
+	})
 	s.apexMux.HandleFunc("/api/sites", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", http.MethodPost)
 		writeAPIError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -237,9 +242,13 @@ func multipartError(err error) error {
 
 func (s *siteRoutes) publish(ctx context.Context, result extract.Result) (store.Site, error) {
 	now := s.deps.Clock.Now().UTC()
+	source, _ := ctx.Value(uploadSourceKey{}).(string)
+	if source != "web" && source != "api" {
+		return store.Site{}, errors.New("missing upload source")
+	}
 	row := store.Site{
 		CreatedAt: now, UpdatedAt: now, ExpiresAt: now.Add(s.deps.Config.TTL),
-		SizeBytes: result.SizeBytes, FileCount: result.FileCount, Source: "api",
+		SizeBytes: result.SizeBytes, FileCount: result.FileCount, Source: source,
 	}
 	for i := 0; i < createAttempts; i++ {
 		if err := ctx.Err(); err != nil {
